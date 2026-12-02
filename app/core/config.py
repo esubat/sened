@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     s3_secret_access_key: SecretStr
     s3_bucket: str = "sened-storage"
     s3_presigned_url_expire_seconds: int = 900
+    redis_url: str = "redis://localhost:6379/0"
+    celery_broker_url: str | None = None
+    celery_result_backend: str | None = None
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-2.5-flash"
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -27,6 +32,14 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @property
+    def celery_broker(self) -> str:
+        return self.celery_broker_url or self.redis_url
+
+    @property
+    def celery_backend(self) -> str:
+        return self.celery_result_backend or self.redis_url
 
 
 settings = Settings()

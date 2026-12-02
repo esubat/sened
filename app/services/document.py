@@ -9,6 +9,7 @@ from app.models.document import Document, DocumentStatus
 from app.models.user import User
 from app.schemas.document import DocumentCreateRequest, DocumentUpdateRequest
 from app.services.upload import ensure_owned
+from app.tasks.ingest import enqueue_ingest
 
 
 class DocumentNotFoundError(Exception):
@@ -23,6 +24,10 @@ class DocumentFileNotUploadedError(Exception):
     pass
 
 
+class DocumentIngestNotAllowedError(Exception):
+    pass
+
+    
 async def create_document(
     db: AsyncSession, user: User, data: DocumentCreateRequest
 ) -> Document:
@@ -46,6 +51,7 @@ async def create_document(
         await db.rollback()
         raise DocumentAlreadyExistsError("A document for this file already exists")
     await db.refresh(new_document)
+    enqueue_ingest(new_document.id)
     return new_document
 
 
@@ -79,6 +85,42 @@ async def update_document_status(
     )
     await db.commit()
     return updated_document
+
+
+async def claim_document_for_ingest(
+    db: AsyncSession, document_id: uuid.UUID
+) -> Document | None:
+    """Claim a document for ingest via conditional status update.
+
+    Only ``pending`` / ``failed`` rows move to ``processing``. Returns ``None``
+    when the document is missing or already ``processing`` / ``ready``.
+    """
+    claimed = await db.scalar(
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.status.in_((DocumentStatus.PENDING, DocumentStatus.FAILED)),
+        )
+        .values(status=DocumentStatus.PROCESSING)
+        .returning(Document)
+    )
+    await db.commit()
+    return claimed
+
+
+async def request_document_ingest(
+    db: AsyncSession, user: User, document_id: uuid.UUID
+) -> Document:
+    """Enqueue ingest for a pending/failed document owned by the user."""
+    document = await get_document_by_id(db, user, document_id)
+    if document is None:
+        raise DocumentNotFoundError("Document not found")
+    if document.status not in (DocumentStatus.PENDING, DocumentStatus.FAILED):
+        raise DocumentIngestNotAllowedError(
+            f"Document cannot be ingested from status '{document.status.value}'"
+        )
+    enqueue_ingest(document.id)
+    return document
 
 
 async def update_document(

@@ -46,6 +46,20 @@ async def get_document(
     return document
 
 
+@router.post("/{document_id}/ingest", response_model=DocumentResponse)
+async def ingest_document(
+    document_id: uuid.UUID, db: DbSession, current_user: CurrentUser
+):
+    try:
+        return await document_service.request_document_ingest(
+            db, current_user, document_id
+        )
+    except document_service.DocumentNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except document_service.DocumentIngestNotAllowedError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+
 @router.patch("/{document_id}", response_model=DocumentResponse)
 async def update_document(
     document_id: uuid.UUID,

@@ -2,13 +2,15 @@ import asyncio
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.user import User
 from app.services import embedding as embedding_service
+
+_INSERT_BATCH_SIZE = 500
 
 
 @dataclass(frozen=True)
@@ -19,7 +21,7 @@ class ChunkMatch:
 
 async def replace_document_chunks(
     db: AsyncSession, document_id: uuid.UUID, chunks: list[str]
-) -> list[DocumentChunk]:
+) -> int:
     """Embed chunks and store them, replacing any the document already has."""
 
     embeddings = await asyncio.to_thread(embedding_service.embed_texts, chunks)
@@ -27,18 +29,20 @@ async def replace_document_chunks(
     await db.execute(
         delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
     )
-    document_chunks = [
-        DocumentChunk(
-            document_id=document_id,
-            chunk_index=index,
-            content=content,
-            embedding=vector,
-        )
+    rows = [
+        {
+            "document_id": document_id,
+            "chunk_index": index,
+            "content": content,
+            "embedding": vector,
+        }
         for index, (content, vector) in enumerate(zip(chunks, embeddings, strict=True))
     ]
-    db.add_all(document_chunks)
+    for start in range(0, len(rows), _INSERT_BATCH_SIZE):
+        batch = rows[start : start + _INSERT_BATCH_SIZE]
+        await db.execute(insert(DocumentChunk).values(batch))
     await db.commit()
-    return document_chunks
+    return len(rows)
 
 
 async def search_chunks(
